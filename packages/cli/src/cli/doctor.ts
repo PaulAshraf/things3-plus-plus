@@ -7,6 +7,66 @@ import { checkThingsAccess, nodeVersionOk, thingsInstalled } from "./checks.js";
 import { c, fail, info, ok, warn } from "./ui.js";
 import { DatabaseError, findThingsDatabase, readSnapshot } from "things3pp-core/things/db";
 import { loadCloudConfig } from "../cloud/config.js";
+import { readAgentStatus } from "../cloud/agent-status.js";
+
+/** The app this command runs in. macOS grants Full Disk Access to that app, not to things3pp. */
+export function terminalName(env = process.env): string {
+  const names: Record<string, string> = {
+    Apple_Terminal: "Terminal",
+    "iTerm.app": "iTerm",
+    ghostty: "Ghostty",
+    WarpTerminal: "Warp",
+    vscode: "VS Code",
+    WezTerm: "WezTerm",
+  };
+  const program = env.TERM_PROGRAM;
+  return (program && names[program]) || program || "this terminal";
+}
+
+/**
+ * The background agent and this terminal get Full Disk Access separately. Report the agent's own
+ * access (what syncing needs) and only then this terminal's, without blaming one for the other.
+ */
+export async function databaseChecks(): Promise<number> {
+  let problems = 0;
+  const { isInstalled } = await import("../cloud/agent.js");
+  const agent = isInstalled() ? readAgentStatus() : null;
+  if (isInstalled()) {
+    if (!agent) {
+      warn(`The background agent isn't reporting. Restart it with ${c.cyan("things3pp agent install")}.`);
+      problems++;
+    } else if (agent.mode === "database") {
+      ok("Background agent reads the Things database (full detail)");
+    } else {
+      warn("Background agent is in basic mode: no checklists, headings or This Evening yet.");
+      console.log(`  Open System Settings → Privacy & Security → ${c.bold("Full Disk Access")}, click +, press ⌘⇧G and add:`);
+      console.log(`  ${c.cyan(agent.node)}`);
+      problems++;
+    }
+  }
+  const terminal = terminalName();
+  try {
+    const db = findThingsDatabase();
+    const snap = await readSnapshot(db);
+    ok(`Things database readable from ${terminal} (${snap.tasks.length} items${snap.capabilities.urlScheme ? "" : ", Things URLs off"})`);
+    if (!snap.capabilities.urlScheme) {
+      warn('Turn on Things → Settings → General → "Enable Things URLs" so the web app can edit checklists and This Evening.');
+    }
+  } catch (e) {
+    if (e instanceof DatabaseError && e.code === "no_access") {
+      if (agent?.mode === "database") {
+        info(`${terminal} can't read the Things database. That's fine: the background agent can. Give ${terminal} Full Disk Access only if you run ${c.cyan("things3pp agent run")} there yourself.`);
+      } else {
+        fail(`macOS is blocking ${terminal} from reading the Things database. Open System Settings → Privacy & Security → Full Disk Access, turn on ${terminal}, then quit and reopen it.`);
+        problems++;
+      }
+    } else {
+      fail(e instanceof DatabaseError ? e.message : `Couldn't read the Things database: ${(e as Error).message}`);
+      problems++;
+    }
+  }
+  return problems;
+}
 
 async function cloudChecks(): Promise<number> {
   console.log(`\n${c.bold("Hosted Things")} ${c.dim("(web app + remote MCP on Cloudflare)")}`);
@@ -31,19 +91,7 @@ async function cloudChecks(): Promise<number> {
     } else ok("This Mac uses the web app and remote MCP (only the Mac with Things syncs)");
   } else if (cfg.device?.deviceId) ok(`This Mac is linked as "${cfg.device.name}"`);
   else (warn(`This Mac isn't linked — run ${c.cyan("things3pp connect")}`), problems++);
-  if (thingsInstalled()) {
-    try {
-      const db = findThingsDatabase();
-      const snap = await readSnapshot(db);
-      ok(`Things database readable (${snap.tasks.length} items${snap.capabilities.urlScheme ? "" : ", Things URLs off"})`);
-      if (!snap.capabilities.urlScheme) {
-        warn('Turn on Things → Settings → General → "Enable Things URLs" so the web app can edit checklists and This Evening.');
-      }
-    } catch (e) {
-      fail(e instanceof DatabaseError ? e.message : `Couldn't read the Things database: ${(e as Error).message}`);
-      problems++;
-    }
-  }
+  if (thingsInstalled()) problems += await databaseChecks();
   try {
     const res = await fetch(`${cfg.url}/api/state`);
     if (res.ok) ok("Deployment is reachable");
