@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { c, fail, info, ok, warn } from "../cli/ui.js";
 import { thingsInstalled } from "../cli/checks.js";
 import { DatabaseError, findThingsDatabase } from "things3pp-core/things/db";
+import { writeAgentStatus } from "./agent-status.js";
 import { loadCloudConfig } from "./config.js";
 import { Connector, requireWebSocket } from "./connector.js";
 
@@ -164,7 +165,16 @@ export async function run(): Promise<number> {
     if (!(e instanceof DatabaseError)) throw e;
     info("Starting in basic mode (no access to Things' data yet). Give this node Full Disk Access to add checklists, headings and This Evening.");
   }
-  const connector = new Connector({ config: link });
+  const connector = new Connector({
+    config: link,
+    onMode: (mode) => {
+      try {
+        writeAgentStatus(mode);
+      } catch {
+        /* only used by doctor */
+      }
+    },
+  });
   connector.start();
   const stop = () => {
     connector.stop();

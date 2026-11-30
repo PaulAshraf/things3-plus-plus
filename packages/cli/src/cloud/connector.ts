@@ -22,6 +22,8 @@ const STANDBY_MS = 60_000;
 export interface ConnectorOptions {
   config: Required<Pick<CloudConfig, "url">> & { device: NonNullable<CloudConfig["device"]> };
   log?: (line: string) => void;
+  /** Called whenever the connector switches between reading the database and basic mode. */
+  onMode?: (mode: "database" | "basic") => void;
 }
 
 export class Connector {
@@ -192,6 +194,7 @@ export class Connector {
       if (this.mode !== "database") {
         this.mode = "database";
         this.log("Reading the Things database (full detail).");
+        this.opts.onMode?.("database");
         this.watcher?.close();
         this.watcher = null;
         this.ensureWatching();
@@ -209,6 +212,7 @@ export class Connector {
       this.basicLogbook = logbook;
       if (this.mode !== "basic") {
         this.mode = "basic";
+        this.opts.onMode?.("basic");
         this.log("Basic mode: reading Things through AppleScript. Allow access to Things' data to add checklists, headings and This Evening.");
       }
       return snapshot;
